@@ -1,0 +1,20 @@
+{
+  "name": "bava-bounce",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BAVA BOUNCE! - A colourful 3D coastal arcade jumper set in stylized Visakhapatnam.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "tsc && vite build",
+    "preview": "vite preview --port 4173 --strictPort"
+  },
+  "dependencies": {
+    "@babylonjs/core": "^7.54.3",
+    "@babylonjs/loaders": "^7.54.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
