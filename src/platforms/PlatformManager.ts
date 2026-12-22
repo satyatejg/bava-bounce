@@ -1,13 +1,13 @@
-import {
-  Color3,
-  Mesh,
-  MeshBuilder,
-  PBRMaterial,
-  Scene,
-  ShadowGenerator,
-  TransformNode,
-  Vector3,
-} from '@babylonjs/core';
+import type { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
+import { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
+import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder';
+import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import type { Scene } from '@babylonjs/core/scene';
+import type { QualityProfile } from '../game/DeviceQuality';
 import { PlatformType } from '../game/types';
 import {
   createBeveledSlab,
@@ -56,6 +56,9 @@ export interface PlatformEntity {
 export class PlatformManager {
   private readonly scene: Scene;
   private readonly shadowGenerator: ShadowGenerator | null;
+  private readonly texSize: number;
+  private readonly useNormalMaps: boolean;
+  private readonly useClearCoat: boolean;
   private readonly platforms: PlatformEntity[] = [];
   private nextId: number = 1;
   private highestY: number = 0;
@@ -63,7 +66,7 @@ export class PlatformManager {
   private arenaHalfWidth: number = 5.4;
   private widthScale: number = 1.0;
 
-  // Shared PBR Materials
+  // Shared PBR Materials (secondary platform tiers lazy-initialized)
   private readonly stoneMat: PBRMaterial;
   private readonly stoneTrimMat: PBRMaterial;
   private readonly steelMat: PBRMaterial;
@@ -71,23 +74,25 @@ export class PlatformManager {
   private readonly rubberMat: PBRMaterial;
   private readonly springAccentMat: PBRMaterial;
   private readonly springCoreMat: PBRMaterial;
-  private readonly crumbleMat: PBRMaterial;
-  private readonly wetTileMat: PBRMaterial;
-  private readonly wetCurbMat: PBRMaterial;
-  private readonly waterDropMat: PBRMaterial;
-  private readonly teakMat: PBRMaterial;
-  private readonly tealMetalMat: PBRMaterial;
+  private crumbleMat: PBRMaterial | null = null;
+  private slipperyMats: { wetTileMat: PBRMaterial; wetCurbMat: PBRMaterial; waterDropMat: PBRMaterial } | null = null;
+  private movingMats: { teakMat: PBRMaterial; tealMetalMat: PBRMaterial } | null = null;
 
-  constructor(scene: Scene, shadowGenerator: ShadowGenerator | null) {
+  constructor(scene: Scene, shadowGenerator: ShadowGenerator | null, quality?: QualityProfile) {
     this.scene = scene;
     this.shadowGenerator = shadowGenerator;
+    this.texSize = quality?.textureSize ?? 256;
+    this.useNormalMaps = quality?.useNormalMaps ?? true;
+    this.useClearCoat = quality?.useClearCoat ?? true;
 
     // 1. Coastal stone (Normal)
-    const stoneMaps = createCoastalStoneMaps(scene);
+    const stoneMaps = createCoastalStoneMaps(scene, this.texSize, this.useNormalMaps);
     this.stoneMat = new PBRMaterial('platStonePBR', scene);
     this.stoneMat.albedoTexture = stoneMaps.albedo;
-    this.stoneMat.bumpTexture = stoneMaps.bump;
-    this.stoneMat.bumpTexture.level = 0.7;
+    if (stoneMaps.bump) {
+      this.stoneMat.bumpTexture = stoneMaps.bump;
+      this.stoneMat.bumpTexture.level = 0.7;
+    }
     this.stoneMat.roughness = 0.86;
     this.stoneMat.metallic = 0.0;
 
@@ -99,46 +104,76 @@ export class PlatformManager {
     this.rubberMat = this.makePBR('platRubberPBR', Color3.FromHexString('#2d3740'), 0.74, 0.0);
     this.springAccentMat = this.makePBR('platSpringCoralPBR', Color3.FromHexString(VIZAG_PALETTE.mutedCoral), 0.55, 0.05);
     this.springCoreMat = this.makePBR('platSpringGoldPBR', Color3.FromHexString(VIZAG_PALETTE.warmSunlight), 0.45, 0.15);
+  }
 
-    // 3. Weathered cracked concrete (Crumbling)
-    const crumbleMaps = createCrackedConcreteMaps(scene);
-    this.crumbleMat = new PBRMaterial('platCrumblePBR', scene);
-    this.crumbleMat.albedoTexture = crumbleMaps.albedo;
-    this.crumbleMat.bumpTexture = crumbleMaps.bump;
-    this.crumbleMat.bumpTexture.level = 0.95;
-    this.crumbleMat.roughness = 0.92;
-    this.crumbleMat.metallic = 0.0;
+  private getCrumbleMat(): PBRMaterial {
+    if (!this.crumbleMat) {
+      const crumbleMaps = createCrackedConcreteMaps(this.scene, this.texSize, this.useNormalMaps);
+      this.crumbleMat = new PBRMaterial('platCrumblePBR', this.scene);
+      this.crumbleMat.albedoTexture = crumbleMaps.albedo;
+      if (crumbleMaps.bump) {
+        this.crumbleMat.bumpTexture = crumbleMaps.bump;
+        this.crumbleMat.bumpTexture.level = 0.95;
+      }
+      this.crumbleMat.roughness = 0.92;
+      this.crumbleMat.metallic = 0.0;
+    }
+    return this.crumbleMat;
+  }
 
-    // 4. Wet glazed coastal tile (Slippery)
-    const wetMaps = createWetTileMaps(scene);
-    this.wetTileMat = new PBRMaterial('platWetTilePBR', scene);
-    this.wetTileMat.albedoTexture = wetMaps.albedo;
-    this.wetTileMat.bumpTexture = wetMaps.bump;
-    this.wetTileMat.bumpTexture.level = 0.75;
-    this.wetTileMat.roughness = 0.18;
-    this.wetTileMat.metallic = 0.02;
-    this.wetTileMat.clearCoat.isEnabled = true;
-    this.wetTileMat.clearCoat.intensity = 0.95;
-    this.wetTileMat.clearCoat.roughness = 0.06;
+  private getSlipperyMats(): { wetTileMat: PBRMaterial; wetCurbMat: PBRMaterial; waterDropMat: PBRMaterial } {
+    if (!this.slipperyMats) {
+      const wetMaps = createWetTileMaps(this.scene, this.texSize, this.useNormalMaps);
+      const wetTileMat = new PBRMaterial('platWetTilePBR', this.scene);
+      wetTileMat.albedoTexture = wetMaps.albedo;
+      if (wetMaps.bump) {
+        wetTileMat.bumpTexture = wetMaps.bump;
+        wetTileMat.bumpTexture.level = 0.75;
+      }
+      wetTileMat.roughness = 0.18;
+      wetTileMat.metallic = 0.02;
+      if (this.useClearCoat) {
+        wetTileMat.clearCoat.isEnabled = true;
+        wetTileMat.clearCoat.intensity = 0.95;
+        wetTileMat.clearCoat.roughness = 0.06;
+      }
 
-    this.wetCurbMat = this.makePBR('platWetCurbPBR', Color3.FromHexString(VIZAG_PALETTE.sunlitCream), 0.76, 0.0);
-    this.waterDropMat = new PBRMaterial('platWaterDropPBR', scene);
-    this.waterDropMat.albedoColor = Color3.FromHexString('#a8e6e2');
-    this.waterDropMat.roughness = 0.05;
-    this.waterDropMat.metallic = 0.0;
-    this.waterDropMat.alpha = 0.72;
-    this.waterDropMat.clearCoat.isEnabled = true;
+      const wetCurbMat = this.makePBR('platWetCurbPBR', Color3.FromHexString(VIZAG_PALETTE.sunlitCream), 0.76, 0.0);
+      const waterDropMat = new PBRMaterial('platWaterDropPBR', this.scene);
+      waterDropMat.albedoColor = Color3.FromHexString('#a8e6e2');
+      waterDropMat.roughness = 0.05;
+      waterDropMat.metallic = 0.0;
+      waterDropMat.alpha = 0.72;
+      if (this.useClearCoat) {
+        waterDropMat.clearCoat.isEnabled = true;
+      }
+      this.slipperyMats = { wetTileMat, wetCurbMat, waterDropMat };
+    }
+    return this.slipperyMats;
+  }
 
-    // 5. Teak cable-ferry deck (Moving)
-    const teakMaps = createTeakWoodMaps(scene);
-    this.teakMat = new PBRMaterial('platTeakPBR', scene);
-    this.teakMat.albedoTexture = teakMaps.albedo;
-    this.teakMat.bumpTexture = teakMaps.bump;
-    this.teakMat.bumpTexture.level = 0.7;
-    this.teakMat.roughness = 0.68;
-    this.teakMat.metallic = 0.0;
+  private getMovingMats(): { teakMat: PBRMaterial; tealMetalMat: PBRMaterial } {
+    if (!this.movingMats) {
+      const teakMaps = createTeakWoodMaps(this.scene, this.texSize, this.useNormalMaps);
+      const teakMat = new PBRMaterial('platTeakPBR', this.scene);
+      teakMat.albedoTexture = teakMaps.albedo;
+      if (teakMaps.bump) {
+        teakMat.bumpTexture = teakMaps.bump;
+        teakMat.bumpTexture.level = 0.7;
+      }
+      teakMat.roughness = 0.68;
+      teakMat.metallic = 0.0;
+      const tealMetalMat = this.makePBR('platTealMetalPBR', Color3.FromHexString('#1c6a78'), 0.42, 0.55);
+      this.movingMats = { teakMat, tealMetalMat };
+    }
+    return this.movingMats;
+  }
 
-    this.tealMetalMat = this.makePBR('platTealMetalPBR', Color3.FromHexString('#1c6a78'), 0.42, 0.55);
+  /** Pre-warms secondary platform tier materials after the main menu is already interactive. */
+  public warmUpSecondaryMaterials(): void {
+    this.getCrumbleMat();
+    this.getSlipperyMats();
+    this.getMovingMats();
   }
 
   private makePBR(name: string, color: Color3, roughness: number, metallic: number): PBRMaterial {
@@ -344,7 +379,7 @@ export class PlatformManager {
       shadowMeshes.push(pad);
 
       // Muted coral bounce ring & golden center cap (flat on trampoline surface)
-      const ring = MeshBuilder.CreateTorus(
+      const ring = CreateTorus(
         `platSpringRing_${id}`,
         { diameter: Math.min(padWidth * 0.64, 1.05), thickness: 0.045, tessellation: 20 },
         this.scene
@@ -366,6 +401,7 @@ export class PlatformManager {
       cap.material = this.springCoreMat;
       cap.parent = springPadGroup;
     } else if (type === 'crumbling') {
+      const crumbleMat = this.getCrumbleMat();
       // Fractured 3-chunk weathered terracotta-concrete slab with visible gap cracks
       crumbleChunks = [];
       const ratios = [0.33, 0.34, 0.33];
@@ -383,7 +419,7 @@ export class PlatformManager {
           segmentsZ: 5,
         });
         chunk.position = new Vector3(cx, -height * 0.48, 0);
-        chunk.material = this.crumbleMat;
+        chunk.material = crumbleMat;
         chunk.receiveShadows = true;
         chunk.parent = root;
         shadowMeshes.push(chunk);
@@ -397,51 +433,53 @@ export class PlatformManager {
         });
       }
     } else if (type === 'slippery') {
+      const { wetTileMat, wetCurbMat, waterDropMat } = this.getSlipperyMats();
       // Smooth wet glazed sea-glass tile deck inside a cream stone curb with water sheen & droplets
       const curb = createBeveledSlab(`platSlipCurb_${id}`, width, height * 0.9, depth, this.scene, {
         bevel: 0.07,
       });
       curb.position.y = -height * 0.52;
-      curb.material = this.wetCurbMat;
+      curb.material = wetCurbMat;
       curb.parent = root;
 
       const tileTop = createBeveledSlab(`platWetTile_${id}`, width * 0.93, 0.12, depth * 0.88, this.scene, {
         bevel: 0.035,
       });
       tileTop.position.y = -0.04;
-      tileTop.material = this.wetTileMat;
+      tileTop.material = wetTileMat;
       tileTop.receiveShadows = true;
       tileTop.parent = root;
       shadowMeshes.push(tileTop);
 
       // Glistening water beads along the front lip
       for (let d = -2; d <= 2; d++) {
-        const drop = MeshBuilder.CreateSphere(`platDrop_${id}_${d}`, { diameterX: 0.11, diameterY: 0.07, diameterZ: 0.09, segments: 8 }, this.scene);
+        const drop = CreateSphere(`platDrop_${id}_${d}`, { diameterX: 0.11, diameterY: 0.07, diameterZ: 0.09, segments: 8 }, this.scene);
         drop.position = new Vector3(d * (width * 0.18), -0.06, -depth * 0.44);
-        drop.material = this.waterDropMat;
+        drop.material = waterDropMat;
         drop.parent = root;
       }
     } else if (type === 'moving') {
+      const { teakMat, tealMetalMat } = this.getMovingMats();
       // Teak coastal cable-ferry deck inside brushed teal-steel frame with twin side pulley wheels
       const frame = createBeveledSlab(`platMoveFrame_${id}`, width, height * 0.72, depth * 0.94, this.scene, {
         bevel: 0.06,
       });
       frame.position.y = -height * 0.58;
-      frame.material = this.tealMetalMat;
+      frame.material = tealMetalMat;
       frame.parent = root;
 
       const teakDeck = createBeveledSlab(`platMoveTeak_${id}`, width * 0.92, 0.14, depth * 0.84, this.scene, {
         bevel: 0.03,
       });
       teakDeck.position.y = -0.07;
-      teakDeck.material = this.teakMat;
+      teakDeck.material = teakMat;
       teakDeck.receiveShadows = true;
       teakDeck.parent = root;
       shadowMeshes.push(teakDeck);
 
       movingWheels = [];
       for (const side of [-1, 1]) {
-        const wheel = MeshBuilder.CreateTorus(
+        const wheel = CreateTorus(
           `platWheel_${id}_${side}`,
           { diameter: 0.28, thickness: 0.065, tessellation: 14 },
           this.scene

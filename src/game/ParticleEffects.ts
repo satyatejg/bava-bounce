@@ -1,4 +1,8 @@
-import { Color4, ParticleSystem, Scene, Vector3 } from '@babylonjs/core';
+import { Color4 } from '@babylonjs/core/Maths/math.color';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { ParticleSystem } from '@babylonjs/core/Particles/particleSystem';
+import '@babylonjs/core/Particles/particleSystemComponent';
+import type { Scene } from '@babylonjs/core/scene';
 import { createSoftParticleTexture } from '../utils/proceduralTextures';
 
 /**
@@ -8,10 +12,10 @@ import { createSoftParticleTexture } from '../utils/proceduralTextures';
 export class ParticleEffects {
   private readonly burstSystem: ParticleSystem;
 
-  constructor(scene: Scene) {
+  constructor(scene: Scene, capacity = 180) {
     const tex = createSoftParticleTexture(scene);
 
-    this.burstSystem = new ParticleSystem('bavaBurstParticles', 180, scene);
+    this.burstSystem = new ParticleSystem('bavaBurstParticles', capacity, scene);
     this.burstSystem.particleTexture = tex;
     this.burstSystem.emitter = Vector3.Zero();
     this.burstSystem.minEmitBox = new Vector3(-0.25, -0.05, -0.15);

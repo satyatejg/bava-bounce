@@ -1,13 +1,14 @@
-import { DynamicTexture, Scene, Texture } from '@babylonjs/core';
+import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
+import { Texture } from '@babylonjs/core/Materials/Textures/texture';
+import type { Scene } from '@babylonjs/core/scene';
 
 export interface PBRMapSet {
   albedo: DynamicTexture;
-  bump: DynamicTexture;
-  metallicRoughness?: DynamicTexture;
+  bump: DynamicTexture | null;
 }
 
 /**
- * Sophisticated coastal Vizag palette constants (no harsh neon/rainbow clutter).
+ * Sophisticated coastal Vizag palette constants.
  */
 export const VIZAG_PALETTE = {
   deepOceanTeal: '#0f5c6e',
@@ -27,9 +28,28 @@ export const VIZAG_PALETTE = {
   coastalSlate: '#475b6d',
 } as const;
 
-/**
- * Converts a scalar height buffer [0..1] into a tangent-space normal map DynamicTexture.
- */
+interface CachedMaps {
+  stone?: PBRMapSet;
+  cracked?: PBRMapSet;
+  wetTile?: PBRMapSet;
+  teak?: PBRMapSet;
+  shirt?: PBRMapSet;
+  denim?: PBRMapSet;
+  stuccoNormal?: DynamicTexture;
+  palmBark?: PBRMapSet;
+}
+
+const sceneCache = new WeakMap<Scene, CachedMaps>();
+
+function getCache(scene: Scene): CachedMaps {
+  let entry = sceneCache.get(scene);
+  if (!entry) {
+    entry = {};
+    sceneCache.set(scene, entry);
+  }
+  return entry;
+}
+
 function buildNormalMapFromHeight(
   name: string,
   size: number,
@@ -43,26 +63,24 @@ function buildNormalMapFromHeight(
   const data = img.data;
 
   for (let y = 0; y < size; y++) {
-    const ym = (y - 1 + size) % size;
-    const yp = (y + 1) % size;
+    const ym = (y - 1 + size) & (size - 1);
+    const yp = (y + 1) & (size - 1);
+    const rowOff = y * size;
+    const ymOff = ym * size;
+    const ypOff = yp * size;
+
     for (let x = 0; x < size; x++) {
-      const xm = (x - 1 + size) % size;
-      const xp = (x + 1) % size;
+      const xm = (x - 1 + size) & (size - 1);
+      const xp = (x + 1) & (size - 1);
 
-      const hL = height[y * size + xm];
-      const hR = height[y * size + xp];
-      const hU = height[ym * size + x];
-      const hD = height[yp * size + x];
+      const dx = (height[rowOff + xm] - height[rowOff + xp]) * strength;
+      const dy = (height[ymOff + x] - height[ypOff + x]) * strength;
+      const invLen = 1 / Math.hypot(dx, dy, 1.0);
 
-      const dx = (hL - hR) * strength;
-      const dy = (hU - hD) * strength;
-      const dz = 1.0;
-      const invLen = 1 / Math.hypot(dx, dy, dz);
-
-      const idx = (y * size + x) * 4;
-      data[idx] = Math.round(((dx * invLen) * 0.5 + 0.5) * 255);
-      data[idx + 1] = Math.round(((dy * invLen) * 0.5 + 0.5) * 255);
-      data[idx + 2] = Math.round(((dz * invLen) * 0.5 + 0.5) * 255);
+      const idx = (rowOff + x) * 4;
+      data[idx] = ((dx * invLen) * 0.5 + 0.5) * 255;
+      data[idx + 1] = ((dy * invLen) * 0.5 + 0.5) * 255;
+      data[idx + 2] = (invLen * 0.5 + 0.5) * 255;
       data[idx + 3] = 255;
     }
   }
@@ -74,9 +92,12 @@ function buildNormalMapFromHeight(
   return tex;
 }
 
-function hash2(x: number, y: number, seed = 13.37): number {
-  const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
-  return n - Math.floor(n);
+/** Fast deterministic integer hash (avoids Math.sin overhead inside per-pixel loops). */
+function hash2(x: number, y: number, seed = 13): number {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  h = (h ^ (h >>> 13)) | 0;
+  h = Math.imul(h, 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 function smoothNoise(x: number, y: number, seed = 1): number {
@@ -95,31 +116,34 @@ function smoothNoise(x: number, y: number, seed = 1): number {
 
 function fbm(x: number, y: number, seed = 1): number {
   return (
-    smoothNoise(x, y, seed) * 0.55 +
-    smoothNoise(x * 2.1, y * 2.1, seed + 5) * 0.3 +
-    smoothNoise(x * 4.3, y * 4.3, seed + 11) * 0.15
+    smoothNoise(x, y, seed) * 0.58 +
+    smoothNoise(x * 2.1, y * 2.1, seed + 5) * 0.28 +
+    smoothNoise(x * 4.3, y * 4.3, seed + 11) * 0.14
   );
 }
 
 /**
- * Natural weathered coastal stone / painted concrete PBR maps.
+ * Natural weathered coastal stone / painted concrete PBR maps (cached per scene).
  */
-export function createCoastalStoneMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createCoastalStoneMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.stone) return cache.stone;
+
   const albedo = new DynamicTexture('stoneAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
   const img = ctx.createImageData(size, size);
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
+  const scale = 256 / size;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const n = fbm(x * 0.045, y * 0.045, 2.4);
-      const grain = hash2(x, y, 9.1) * 0.08;
-      const edgeWear = Math.min(1, Math.min(x, y, size - 1 - x, size - 1 - y) / 18);
-      const h = n * 0.8 + grain;
-      height[y * size + x] = h;
-
-      // Warm limestone-cream with subtle weathered sand-olive undertones
+      const sx = x * scale;
+      const sy = y * scale;
+      const n = fbm(sx * 0.045, sy * 0.045, 2);
+      if (height) {
+        height[y * size + x] = n * 0.8 + hash2(x, y, 9) * 0.08;
+      }
+      const edgeWear = Math.min(1, Math.min(sx, sy, 255 - sx, 255 - sy) / 18);
       const shade = 0.84 + n * 0.16 - (1 - edgeWear) * 0.1;
       const idx = (y * size + x) * 4;
       img.data[idx] = Math.min(255, Math.round(234 * shade));
@@ -133,25 +157,28 @@ export function createCoastalStoneMaps(scene: Scene): PBRMapSet {
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
 
-  const bump = buildNormalMapFromHeight('stoneNormal', size, height, 3.2, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('stoneNormal', size, height, 3.2, scene) : null;
+  cache.stone = { albedo, bump };
+  return cache.stone;
 }
 
 /**
- * Weathered terracotta/concrete slab with jagged fissures & recessed fractures.
+ * Weathered terracotta/concrete slab with jagged fissures & recessed fractures (cached per scene).
  */
-export function createCrackedConcreteMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createCrackedConcreteMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.cracked) return cache.cracked;
+
   const albedo = new DynamicTexture('crumbleAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
+  const scale = 256 / size;
 
-  // Base dusty terracotta-sandstone tone
   const img = ctx.createImageData(size, size);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const n = fbm(x * 0.055, y * 0.055, 7.2);
-      height[y * size + x] = 0.65 + n * 0.35;
+      const n = fbm(x * scale * 0.055, y * scale * 0.055, 7);
+      if (height) height[y * size + x] = 0.65 + n * 0.35;
       const idx = (y * size + x) * 4;
       const s = 0.82 + n * 0.2;
       img.data[idx] = Math.round(204 * s);
@@ -162,129 +189,113 @@ export function createCrackedConcreteMaps(scene: Scene): PBRMapSet {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Paint deep cracks & carve them into height buffer
+  const k = size / 256;
   ctx.strokeStyle = '#5a2b1e';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = Math.max(2, 4 * k);
   ctx.lineCap = 'round';
   const cracks = [
-    [
-      [35, 10],
-      [78, 72],
-      [62, 134],
-      [104, 210],
-      [92, 250],
-    ],
-    [
-      [178, 4],
-      [148, 86],
-      [182, 148],
-      [154, 246],
-    ],
-    [
-      [78, 72],
-      [148, 86],
-    ],
+    [[35, 10], [78, 72], [62, 134], [104, 210], [92, 250]],
+    [[178, 4], [148, 86], [182, 148], [154, 246]],
+    [[78, 72], [148, 86]],
   ];
   for (const path of cracks) {
     ctx.beginPath();
-    path.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+    path.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px * k, py * k) : ctx.lineTo(px * k, py * k)));
     ctx.stroke();
   }
 
-  // Extract crack darkness back into height map for deep normal-mapped fractures
-  const cracked = ctx.getImageData(0, 0, size, size);
-  for (let i = 0; i < size * size; i++) {
-    const lum = cracked.data[i * 4] / 255;
-    if (lum < 0.45) {
-      height[i] *= 0.25;
+  if (height) {
+    const cracked = ctx.getImageData(0, 0, size, size);
+    for (let i = 0; i < size * size; i++) {
+      if (cracked.data[i * 4] < 115) height[i] *= 0.25;
     }
   }
 
   albedo.update();
-  const bump = buildNormalMapFromHeight('crumbleNormal', size, height, 4.8, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('crumbleNormal', size, height, 4.8, scene) : null;
+  cache.cracked = { albedo, bump };
+  return cache.cracked;
 }
 
 /**
- * Smooth wet glazed coastal ceramic tiles with bevelled mortar seams.
+ * Smooth wet glazed coastal ceramic tiles with bevelled mortar seams (cached per scene).
  */
-export function createWetTileMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createWetTileMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.wetTile) return cache.wetTile;
+
   const albedo = new DynamicTexture('wetTileAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
 
   const tiles = 4;
   const tileSize = size / tiles;
-  const grout = 5;
+  const grout = Math.max(2, Math.round(size / 52));
 
-  // Grout background
   ctx.fillStyle = '#cbe4e3';
   ctx.fillRect(0, 0, size, size);
 
   for (let ty = 0; ty < tiles; ty++) {
     for (let tx = 0; tx < tiles; tx++) {
-      const shade = (tx + ty) % 2 === 0 ? '#2b9ea2' : '#3eb5b3';
-      ctx.fillStyle = shade;
+      ctx.fillStyle = (tx + ty) % 2 === 0 ? '#2b9ea2' : '#3eb5b3';
       ctx.fillRect(
         tx * tileSize + grout,
         ty * tileSize + grout,
         tileSize - grout * 2,
         tileSize - grout * 2
       );
-
-      // Subtle inner tile glaze gradient
       ctx.fillStyle = 'rgba(255,255,255,0.16)';
       ctx.fillRect(
-        tx * tileSize + grout + 3,
-        ty * tileSize + grout + 3,
-        tileSize - grout * 2 - 6,
-        10
+        tx * tileSize + grout + 2,
+        ty * tileSize + grout + 2,
+        tileSize - grout * 2 - 4,
+        Math.max(4, Math.round(tileSize * 0.16))
       );
     }
   }
 
-  // Height map: raised smooth tiles, recessed grout lines
-  for (let y = 0; y < size; y++) {
-    const ly = y % tileSize;
-    for (let x = 0; x < size; x++) {
-      const lx = x % tileSize;
-      const dx = Math.min(lx, tileSize - lx);
-      const dy = Math.min(ly, tileSize - ly);
-      const edge = Math.min(dx, dy);
-      const h = edge < grout ? 0.15 : Math.min(1, 0.6 + (edge - grout) * 0.08);
-      height[y * size + x] = h;
+  if (height) {
+    for (let y = 0; y < size; y++) {
+      const ly = y % tileSize;
+      for (let x = 0; x < size; x++) {
+        const lx = x % tileSize;
+        const edge = Math.min(lx, tileSize - lx, ly, tileSize - ly);
+        height[y * size + x] = edge < grout ? 0.15 : Math.min(1, 0.6 + (edge - grout) * 0.08);
+      }
     }
   }
 
   albedo.update();
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
-  const bump = buildNormalMapFromHeight('wetTileNormal', size, height, 3.6, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('wetTileNormal', size, height, 3.6, scene) : null;
+  cache.wetTile = { albedo, bump };
+  return cache.wetTile;
 }
 
 /**
- * Natural honey-teak wooden planks for moving ferry-deck platforms & pier.
+ * Natural honey-teak wooden planks (cached per scene).
  */
-export function createTeakWoodMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createTeakWoodMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.teak) return cache.teak;
+
   const albedo = new DynamicTexture('teakAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
   const img = ctx.createImageData(size, size);
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
+  const scale = 256 / size;
 
-  const plankH = 64;
+  const plankH = size / 4;
   for (let y = 0; y < size; y++) {
     const plankIdx = Math.floor(y / plankH);
     const py = y % plankH;
-    const isSeam = py < 3 || py > plankH - 3;
+    const isSeam = py < Math.max(1, Math.round(3 / scale)) || py > plankH - Math.max(1, Math.round(3 / scale));
     const plankTint = 0.92 + (plankIdx % 3) * 0.05;
 
     for (let x = 0; x < size; x++) {
-      const grain = fbm(x * 0.02, y * 0.16 + plankIdx * 4.7, 3.3);
-      const h = isSeam ? 0.15 : 0.72 + grain * 0.25;
-      height[y * size + x] = h;
+      const grain = fbm(x * scale * 0.02, y * scale * 0.16 + plankIdx * 4.7, 3);
+      if (height) height[y * size + x] = isSeam ? 0.15 : 0.72 + grain * 0.25;
 
       const s = isSeam ? 0.45 : (0.85 + grain * 0.22) * plankTint;
       const idx = (y * size + x) * 4;
@@ -299,58 +310,63 @@ export function createTeakWoodMaps(scene: Scene): PBRMapSet {
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
 
-  const bump = buildNormalMapFromHeight('teakNormal', size, height, 3.4, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('teakNormal', size, height, 3.4, scene) : null;
+  cache.teak = { albedo, bump };
+  return cache.teak;
 }
 
 /**
- * Bava's tasteful muted-coral cotton Henley T-shirt with subtle cream & deep-teal stripe.
+ * Bava's coral cotton Henley T-shirt with cream & deep-teal stripe (cached per scene).
  */
-export function createBavaShirtMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createBavaShirtMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.shirt) return cache.shirt;
+
   const albedo = new DynamicTexture('bavaShirtAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
+  const k = size / 256;
 
-  // Muted coastal coral base
   ctx.fillStyle = VIZAG_PALETTE.mutedCoral;
   ctx.fillRect(0, 0, size, size);
-
-  // Clean architectural chest band (deep ocean teal + warm cream)
   ctx.fillStyle = VIZAG_PALETTE.deepOceanTeal;
-  ctx.fillRect(0, 102, size, 28);
+  ctx.fillRect(0, Math.round(102 * k), size, Math.round(28 * k));
   ctx.fillStyle = VIZAG_PALETTE.sunlitCream;
-  ctx.fillRect(0, 132, size, 10);
+  ctx.fillRect(0, Math.round(132 * k), size, Math.max(4, Math.round(10 * k)));
 
-  // Subtle cotton weave micro-texture
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const weave = ((x % 3 === 0 ? 0.5 : 0) + (y % 3 === 0 ? 0.5 : 0)) * 0.4 + hash2(x, y, 1.9) * 0.15;
-      height[y * size + x] = 0.5 + weave;
+  if (height) {
+    for (let y = 0; y < size; y++) {
+      const yWeave = y % 3 === 0 ? 0.2 : 0;
+      for (let x = 0; x < size; x++) {
+        height[y * size + x] = 0.5 + (x % 3 === 0 ? 0.2 : 0) + yWeave + hash2(x, y, 1) * 0.14;
+      }
     }
   }
 
   albedo.update();
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
-  const bump = buildNormalMapFromHeight('bavaShirtNormal', size, height, 1.6, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('bavaShirtNormal', size, height, 1.6, scene) : null;
+  cache.shirt = { albedo, bump };
+  return cache.shirt;
 }
 
 /**
- * Indigo-slate twill denim texture for Bava's casual trousers.
+ * Indigo-slate twill denim texture (cached per scene).
  */
-export function createDenimMaps(scene: Scene): PBRMapSet {
-  const size = 256;
+export function createDenimMaps(scene: Scene, size = 256, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.denim) return cache.denim;
+
   const albedo = new DynamicTexture('denimAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
   const img = ctx.createImageData(size, size);
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const twill = ((x + y) % 4 === 0 ? 0.35 : 0.7) + hash2(x, y, 4.4) * 0.15;
-      height[y * size + x] = twill;
+      const twill = ((x + y) & 3) === 0 ? 0.35 : 0.7 + hash2(x, y, 4) * 0.14;
+      if (height) height[y * size + x] = twill;
       const shade = 0.88 + twill * 0.16;
       const idx = (y * size + x) * 4;
       img.data[idx] = Math.round(48 * shade);
@@ -364,40 +380,48 @@ export function createDenimMaps(scene: Scene): PBRMapSet {
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
 
-  const bump = buildNormalMapFromHeight('denimNormal', size, height, 1.9, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('denimNormal', size, height, 1.9, scene) : null;
+  cache.denim = { albedo, bump };
+  return cache.denim;
 }
 
 /**
- * Subtle coastal stucco plaster texture for Vizag buildings.
+ * Subtle coastal stucco plaster normal map (cached per scene).
  */
-export function createStuccoNormalMap(scene: Scene): DynamicTexture {
-  const size = 128;
+export function createStuccoNormalMap(scene: Scene, size = 128): DynamicTexture {
+  const cache = getCache(scene);
+  if (cache.stuccoNormal) return cache.stuccoNormal;
+
   const height = new Float32Array(size * size);
+  const scale = 128 / size;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      height[y * size + x] = fbm(x * 0.08, y * 0.08, 12.1);
+      height[y * size + x] = fbm(x * scale * 0.08, y * scale * 0.08, 12);
     }
   }
-  return buildNormalMapFromHeight('stuccoNormal', size, height, 1.8, scene);
+  cache.stuccoNormal = buildNormalMapFromHeight('stuccoNormal', size, height, 1.8, scene);
+  return cache.stuccoNormal;
 }
 
 /**
- * Fibrous ringed palm bark PBR maps.
+ * Fibrous ringed palm bark PBR maps (cached once per scene across all palm trees!).
  */
-export function createPalmBarkMaps(scene: Scene): PBRMapSet {
-  const size = 128;
+export function createPalmBarkMaps(scene: Scene, size = 128, includeNormalMap = true): PBRMapSet {
+  const cache = getCache(scene);
+  if (cache.palmBark) return cache.palmBark;
+
   const albedo = new DynamicTexture('palmBarkAlbedo', { width: size, height: size }, scene, true);
   const ctx = albedo.getContext() as unknown as CanvasRenderingContext2D;
   const img = ctx.createImageData(size, size);
-  const height = new Float32Array(size * size);
+  const height = includeNormalMap ? new Float32Array(size * size) : null;
+  const scale = 128 / size;
 
   for (let y = 0; y < size; y++) {
-    const ring = (y % 18) / 18;
+    const ring = ((y * scale) % 18) / 18;
     const ridge = ring < 0.25 ? 0.35 : 0.85;
     for (let x = 0; x < size; x++) {
-      const fiber = fbm(x * 0.2, y * 0.06, 5.5);
-      height[y * size + x] = ridge * 0.7 + fiber * 0.3;
+      const fiber = fbm(x * scale * 0.2, y * scale * 0.06, 5);
+      if (height) height[y * size + x] = ridge * 0.7 + fiber * 0.3;
       const s = 0.75 + ridge * 0.2 + fiber * 0.12;
       const idx = (y * size + x) * 4;
       img.data[idx] = Math.round(138 * s);
@@ -410,6 +434,7 @@ export function createPalmBarkMaps(scene: Scene): PBRMapSet {
   albedo.update();
   albedo.wrapU = Texture.WRAP_ADDRESSMODE;
   albedo.wrapV = Texture.WRAP_ADDRESSMODE;
-  const bump = buildNormalMapFromHeight('palmBarkNormal', size, height, 3.0, scene);
-  return { albedo, bump };
+  const bump = height ? buildNormalMapFromHeight('palmBarkNormal', size, height, 3.0, scene) : null;
+  cache.palmBark = { albedo, bump };
+  return cache.palmBark;
 }

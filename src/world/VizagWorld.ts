@@ -1,14 +1,16 @@
-import {
-  Color3,
-  Color4,
-  Mesh,
-  MeshBuilder,
-  PBRMaterial,
-  Scene,
-  TransformNode,
-  Vector3,
-  VertexBuffer,
-} from '@babylonjs/core';
+import { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
+import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { VertexBuffer } from '@babylonjs/core/Meshes/buffer';
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder';
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder';
+import { CreateTube } from '@babylonjs/core/Meshes/Builders/tubeBuilder';
+import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import type { Scene } from '@babylonjs/core/scene';
+import type { QualityProfile } from '../game/DeviceQuality';
 import {
   buildMeshFromData,
   createBeveledSlab,
@@ -69,13 +71,21 @@ export class VizagWorld {
   private readonly parallaxSkyRoot: TransformNode;
 
   private readonly sunMesh: Mesh;
-  private readonly sunMat: PBRMaterial;
+  private readonly sunMat: StandardMaterial;
 
   private oceanMesh!: Mesh;
   private oceanBasePositions!: Float32Array;
-  private oceanSegX = 24;
-  private oceanSegZ = 10;
+  private readonly oceanSegX: number;
+  private readonly oceanSegZ: number;
+  private readonly texSize: number;
+  private readonly useNormalMaps: boolean;
+  private readonly useClearCoat: boolean;
   private foamRibbon!: Mesh;
+
+  private palmTrunkMat: PBRMaterial | null = null;
+  private palmFrondMat: StandardMaterial | null = null;
+  private palmFrondInnerMat: StandardMaterial | null = null;
+  private palmCocoMat: StandardMaterial | null = null;
 
   private readonly palms: PalmNode[] = [];
   private readonly boats: BoatNode[] = [];
@@ -91,17 +101,23 @@ export class VizagWorld {
   private readonly ropeStart = new Vector3(-18, 5.2, 42);
   private readonly ropeEnd = new Vector3(17, 22.8, 52);
 
-  constructor(scene: Scene) {
+  constructor(scene: Scene, quality?: QualityProfile) {
     this.scene = scene;
+    this.oceanSegX = quality?.oceanSegX ?? 24;
+    this.oceanSegZ = quality?.oceanSegZ ?? 10;
+    this.texSize = quality?.textureSize ?? 256;
+    this.useNormalMaps = quality?.useNormalMaps ?? true;
+    this.useClearCoat = quality?.useClearCoat ?? true;
+
     this.worldRoot = new TransformNode('vizagWorldRoot', scene);
     this.parallaxSkyRoot = new TransformNode('vizagParallaxSky', scene);
 
-    // Warm golden sun disc
-    this.sunMat = new PBRMaterial('vizagSunPBR', scene);
-    this.sunMat.albedoColor = Color3.FromHexString(VIZAG_PALETTE.warmSunlight);
+    // Warm golden sun disc (lightweight emissive StandardMaterial)
+    this.sunMat = new StandardMaterial('vizagSunMat', scene);
+    this.sunMat.disableLighting = true;
     this.sunMat.emissiveColor = Color3.FromHexString('#ffd584');
-    this.sunMat.roughness = 1.0;
-    this.sunMesh = MeshBuilder.CreateSphere('vizagSun', { diameter: 8.5, segments: 18 }, scene);
+    this.sunMat.freeze();
+    this.sunMesh = CreateSphere('vizagSun', { diameter: 8.5, segments: 16 }, scene);
     this.sunMesh.position = new Vector3(20, 29, 78);
     this.sunMesh.material = this.sunMat;
     this.sunMesh.parent = this.parallaxSkyRoot;
@@ -121,14 +137,23 @@ export class VizagWorld {
     return mat;
   }
 
+  private makeMatte(name: string, hex: string): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.diffuseColor = Color3.FromHexString(hex);
+    mat.specularColor = Color3.Black();
+    mat.freeze();
+    return mat;
+  }
+
   private buildBeachAndOcean(): void {
     // Organic sculpted sandy beach slope
-    const sandMat = this.makePBR('rkSandPBR', VIZAG_PALETTE.warmSandBeige, 0.92);
+    const sandMat = this.makeMatte('rkSandMat', VIZAG_PALETTE.warmSandBeige);
     const beachSlope = createCoastalHillRidge('rkBeachTerrain', 130, 22, 1.35, 0.7, this.scene);
     beachSlope.position = new Vector3(0, -1.35, 9);
     beachSlope.material = sandMat;
     beachSlope.receiveShadows = true;
     beachSlope.parent = this.worldRoot;
+    beachSlope.freezeWorldMatrix();
 
     // Flat sandy beach shelf under starting pier
     const sandBase = createBeveledSlab('rkSandShelf', 130, 3.0, 18, this.scene, { bevel: 0.25 });
@@ -136,19 +161,23 @@ export class VizagWorld {
     sandBase.material = sandMat;
     sandBase.receiveShadows = true;
     sandBase.parent = this.worldRoot;
+    sandBase.freezeWorldMatrix();
 
     // Beach Road (coastal asphalt) & Stone Promenade Sidewalk
-    const roadMat = this.makePBR('beachRoadPBR', '#525e68', 0.88);
+    const roadMat = this.makeMatte('beachRoadMat', '#525e68');
     const road = createBeveledSlab('beachRoad', 130, 0.35, 4.6, this.scene, { bevel: 0.08 });
     road.position = new Vector3(0, -0.35, 7.2);
     road.material = roadMat;
     road.parent = this.worldRoot;
+    road.freezeWorldMatrix();
 
-    const stoneMaps = createCoastalStoneMaps(this.scene);
+    const stoneMaps = createCoastalStoneMaps(this.scene, this.texSize, this.useNormalMaps);
     const sidewalkMat = new PBRMaterial('promenadeStonePBR', this.scene);
     sidewalkMat.albedoTexture = stoneMaps.albedo;
-    sidewalkMat.bumpTexture = stoneMaps.bump;
-    sidewalkMat.bumpTexture.level = 0.6;
+    if (stoneMaps.bump) {
+      sidewalkMat.bumpTexture = stoneMaps.bump;
+      sidewalkMat.bumpTexture.level = 0.6;
+    }
     sidewalkMat.roughness = 0.86;
     sidewalkMat.metallic = 0.0;
 
@@ -156,14 +185,16 @@ export class VizagWorld {
     sidewalk.position = new Vector3(0, -0.28, 4.1);
     sidewalk.material = sidewalkMat;
     sidewalk.parent = this.worldRoot;
+    sidewalk.freezeWorldMatrix();
 
     // Sculpted coastal stone promenade bollards & warm streetlamps
-    const postStoneMat = this.makePBR('postStonePBR', VIZAG_PALETTE.sunlitCream, 0.82);
+    const postStoneMat = this.makeMatte('postStoneMat', VIZAG_PALETTE.sunlitCream);
     const lampMetalMat = this.makePBR('lampMetalPBR', VIZAG_PALETTE.deepOceanTeal, 0.45, 0.6);
-    const lampGlowMat = new PBRMaterial('lampGlowPBR', this.scene);
-    lampGlowMat.albedoColor = Color3.FromHexString('#fff4d4');
+    const lampGlowMat = new StandardMaterial('lampGlowMat', this.scene);
+    lampGlowMat.diffuseColor = Color3.FromHexString('#fff4d4');
     lampGlowMat.emissiveColor = Color3.FromHexString('#ffd584');
-    lampGlowMat.roughness = 0.2;
+    lampGlowMat.specularColor = Color3.Black();
+    lampGlowMat.freeze();
 
     for (let x = -22; x <= 22; x += 3.6) {
       const bollard = createLoftedForm(
@@ -175,11 +206,12 @@ export class VizagWorld {
           { y: 0.64, rx: 0.06, rz: 0.06 },
         ],
         this.scene,
-        { radialSegments: 12, verticalSubdivisions: 1 }
+        { radialSegments: 10, verticalSubdivisions: 1 }
       );
       bollard.position = new Vector3(x, -0.04, 3.15);
       bollard.material = postStoneMat;
       bollard.parent = this.worldRoot;
+      bollard.freezeWorldMatrix();
 
       if (Math.abs(x) > 3.5 && Math.round(x) % 7 === 0) {
         const pole = createLoftedForm(
@@ -190,16 +222,18 @@ export class VizagWorld {
             { y: 2.7, rx: 0.045, rz: 0.045 },
           ],
           this.scene,
-          { radialSegments: 10, verticalSubdivisions: 1 }
+          { radialSegments: 8, verticalSubdivisions: 1 }
         );
         pole.position = new Vector3(x, -0.05, 5.05);
         pole.material = lampMetalMat;
         pole.parent = this.worldRoot;
+        pole.freezeWorldMatrix();
 
-        const lantern = MeshBuilder.CreateSphere(`lantern_${x}`, { diameter: 0.34, segments: 10 }, this.scene);
+        const lantern = CreateSphere(`lantern_${x}`, { diameter: 0.34, segments: 10 }, this.scene);
         lantern.position = new Vector3(x, 2.78, 5.05);
         lantern.material = lampGlowMat;
         lantern.parent = this.worldRoot;
+        lantern.freezeWorldMatrix();
       }
     }
 
@@ -208,9 +242,11 @@ export class VizagWorld {
     oceanMat.albedoColor = Color3.FromHexString('#147b8c');
     oceanMat.roughness = 0.16;
     oceanMat.metallic = 0.05;
-    oceanMat.clearCoat.isEnabled = true;
-    oceanMat.clearCoat.intensity = 0.88;
-    oceanMat.clearCoat.roughness = 0.08;
+    if (this.useClearCoat) {
+      oceanMat.clearCoat.isEnabled = true;
+      oceanMat.clearCoat.intensity = 0.88;
+      oceanMat.clearCoat.roughness = 0.08;
+    }
 
     const width = 180;
     const depth = 64;
@@ -262,7 +298,8 @@ export class VizagWorld {
 
     // Sculpted domed RK Beach Umbrellas (cream, muted coral, sea-glass)
     const umbColors = [VIZAG_PALETTE.mutedCoral, VIZAG_PALETTE.seaGlassTurquoise, '#d89d4c', VIZAG_PALETTE.terracotta];
-    const teakMaps = createTeakWoodMaps(this.scene);
+    const umbCanopyMats = umbColors.map((col, idx) => this.makeMatte(`umbCanopyMat_${idx}`, col));
+    const teakMaps = createTeakWoodMaps(this.scene, Math.min(128, this.texSize), false);
     const woodMat = new PBRMaterial('umbWoodPBR', this.scene);
     woodMat.albedoTexture = teakMaps.albedo;
     woodMat.roughness = 0.72;
@@ -282,6 +319,7 @@ export class VizagWorld {
       pole.rotation.z = (idx % 2 === 0 ? 1 : -1) * 0.06;
       pole.material = woodMat;
       pole.parent = this.worldRoot;
+      pole.freezeWorldMatrix();
 
       const canopy = createLoftedForm(
         `umbCanopy_${idx}`,
@@ -296,8 +334,9 @@ export class VizagWorld {
       );
       canopy.position = new Vector3(ux - (idx % 2 === 0 ? 0.1 : -0.1), 1.05, uz);
       canopy.rotation.z = (idx % 2 === 0 ? 1 : -1) * 0.06;
-      canopy.material = this.makePBR(`umbCanopyMat_${idx}`, umbColors[idx % umbColors.length], 0.85);
+      canopy.material = umbCanopyMats[idx % umbCanopyMats.length];
       canopy.parent = this.worldRoot;
+      canopy.freezeWorldMatrix();
     });
 
     // Stylized sculptural RK Beach Submarine Memorial on curved stone plinth
@@ -344,7 +383,7 @@ export class VizagWorld {
     palmSpots.forEach((p, idx) => this.createNaturalPalmTree(p.pos, p.h, p.lean, idx));
 
     // Detailed Coastal Vizag Architecture (stepped silhouettes, recessed windows, balconies, pitched terracotta roofs)
-    const stuccoNormal = createStuccoNormalMap(this.scene);
+    const stuccoNormal = this.useNormalMaps ? createStuccoNormalMap(this.scene, Math.min(128, this.texSize)) : null;
     const stuccoPalette = [
       VIZAG_PALETTE.sunlitCream,
       VIZAG_PALETTE.softOffWhite,
@@ -352,8 +391,20 @@ export class VizagWorld {
       '#dcebe8',
       '#ebd3c6',
     ];
-    const roofTileMat = this.makePBR('vizagTerracottaRoof', VIZAG_PALETTE.terracotta, 0.82);
-    const shutterTealMat = this.makePBR('vizagShutterMat', VIZAG_PALETTE.deepOceanTeal, 0.65);
+    const wallMats = stuccoPalette.map((hex, cIdx) => {
+      const mat = new PBRMaterial(`bldgWall_${cIdx}`, this.scene);
+      mat.albedoColor = Color3.FromHexString(hex);
+      if (stuccoNormal) {
+        mat.bumpTexture = stuccoNormal;
+        mat.bumpTexture.level = 0.45;
+      }
+      mat.roughness = 0.88;
+      mat.metallic = 0.0;
+      return mat;
+    });
+    const corniceMat = this.makeMatte('bldgCorniceMat', VIZAG_PALETTE.warmSandBeige);
+    const roofTileMat = this.makeMatte('vizagTerracottaRoof', VIZAG_PALETTE.terracotta);
+    const shutterTealMat = this.makeMatte('vizagShutterMat', VIZAG_PALETTE.deepOceanTeal);
     const windowGlassMat = this.makePBR('vizagGlassPBR', '#2d586e', 0.12, 0.15);
     const balconyRailMat = this.makePBR('vizagBalconyMat', '#5b6c78', 0.45, 0.6);
 
@@ -371,12 +422,7 @@ export class VizagWorld {
       bRoot.position = new Vector3(b.x, -0.5, b.z);
       bRoot.parent = this.worldRoot;
 
-      const wallMat = new PBRMaterial(`bldgWall_${idx}`, this.scene);
-      wallMat.albedoColor = Color3.FromHexString(stuccoPalette[b.col % stuccoPalette.length]);
-      wallMat.bumpTexture = stuccoNormal;
-      wallMat.bumpTexture.level = 0.45;
-      wallMat.roughness = 0.88;
-      wallMat.metallic = 0.0;
+      const wallMat = wallMats[b.col % wallMats.length];
 
       // Main stepped stucco massing
       const mainBody = createBeveledSlab(`bldgBody_${idx}`, b.w, b.h, b.d, this.scene, { bevel: 0.14 });
@@ -387,7 +433,7 @@ export class VizagWorld {
       // Projecting upper cornice / parapet
       const cornice = createBeveledSlab(`bldgCornice_${idx}`, b.w + 0.36, 0.28, b.d + 0.36, this.scene, { bevel: 0.08 });
       cornice.position.y = b.h + 0.08;
-      cornice.material = this.makePBR(`cornice_${idx}`, VIZAG_PALETTE.warmSandBeige, 0.82);
+      cornice.material = corniceMat;
       cornice.parent = bRoot;
 
       // Architectural roof variation (hipped terracotta vs coastal terrace pavilion)
@@ -451,7 +497,7 @@ export class VizagWorld {
     });
 
     // Distant Coastal Skyline Silhouette along the Bay
-    const skylineMat = this.makePBR('skylineMat', '#b7cfd6', 0.9);
+    const skylineMat = this.makeMatte('skylineMat', '#b7cfd6');
     for (let i = 0; i < 8; i++) {
       const sx = -28 + i * 7.8;
       if (Math.abs(sx) < 10) continue;
@@ -460,6 +506,7 @@ export class VizagWorld {
       tower.position = new Vector3(sx, sh * 0.5 - 0.5, 34 + (i % 2) * 3);
       tower.material = skylineMat;
       tower.parent = this.worldRoot;
+      tower.freezeWorldMatrix();
     }
 
     // Smoothly contoured Indian Auto-Rickshaws cruising Beach Road
@@ -494,7 +541,7 @@ export class VizagWorld {
       roof.parent = autoRoot;
 
       for (const wx of [-0.42, 0.44]) {
-        const wheel = MeshBuilder.CreateTorus(`autoWheel_${i}_${wx}`, { diameter: 0.28, thickness: 0.08, tessellation: 12 }, this.scene);
+        const wheel = CreateTorus(`autoWheel_${i}_${wx}`, { diameter: 0.28, thickness: 0.08, tessellation: 12 }, this.scene);
         wheel.position = new Vector3(wx, -0.02, -0.34);
         wheel.material = wheelMat;
         wheel.parent = autoRoot;
@@ -505,16 +552,24 @@ export class VizagWorld {
   }
 
   private createNaturalPalmTree(basePos: Vector3, height: number, lean: number, seed: number): void {
-    const barkMaps = createPalmBarkMaps(this.scene);
-    const trunkMat = new PBRMaterial(`palmBarkPBR_${seed}`, this.scene);
-    trunkMat.albedoTexture = barkMaps.albedo;
-    trunkMat.bumpTexture = barkMaps.bump;
-    trunkMat.bumpTexture.level = 0.8;
-    trunkMat.roughness = 0.88;
+    if (!this.palmTrunkMat) {
+      const barkMaps = createPalmBarkMaps(this.scene, Math.min(128, this.texSize), this.useNormalMaps);
+      this.palmTrunkMat = new PBRMaterial('palmBarkPBR', this.scene);
+      this.palmTrunkMat.albedoTexture = barkMaps.albedo;
+      if (barkMaps.bump) {
+        this.palmTrunkMat.bumpTexture = barkMaps.bump;
+        this.palmTrunkMat.bumpTexture.level = 0.8;
+      }
+      this.palmTrunkMat.roughness = 0.88;
+      this.palmFrondMat = this.makeMatte('palmFrondMat', VIZAG_PALETTE.naturalPalmGreen);
+      this.palmFrondInnerMat = this.makeMatte('palmFrondInnerMat', VIZAG_PALETTE.foliageOliveGreen);
+      this.palmCocoMat = this.makeMatte('palmCocoMat', '#6b472b');
+    }
 
-    const frondMat = this.makePBR(`palmFrondPBR_${seed}`, VIZAG_PALETTE.naturalPalmGreen, 0.72);
-    const frondInnerMat = this.makePBR(`palmFrondInnerPBR_${seed}`, VIZAG_PALETTE.foliageOliveGreen, 0.7);
-    const cocoMat = this.makePBR(`palmCocoPBR_${seed}`, '#6b472b', 0.82);
+    const trunkMat = this.palmTrunkMat;
+    const frondMat = this.palmFrondMat!;
+    const frondInnerMat = this.palmFrondInnerMat!;
+    const cocoMat = this.palmCocoMat!;
 
     const treeRoot = new TransformNode(`palmTree_${seed}`, this.scene);
     treeRoot.position = basePos;
@@ -548,7 +603,7 @@ export class VizagWorld {
 
     // Coconut cluster nestled under fronds
     for (let c = 0; c < 3; c++) {
-      const coco = MeshBuilder.CreateSphere(`palmCoco_${seed}_${c}`, { diameterX: 0.24, diameterY: 0.28, diameterZ: 0.24, segments: 10 }, this.scene);
+      const coco = CreateSphere(`palmCoco_${seed}_${c}`, { diameterX: 0.24, diameterY: 0.28, diameterZ: 0.24, segments: 10 }, this.scene);
       const ang = (c / 3) * Math.PI * 2 + seed;
       coco.position = new Vector3(Math.cos(ang) * 0.18, -0.14, Math.sin(ang) * 0.18);
       coco.material = cocoMat;
@@ -581,33 +636,36 @@ export class VizagWorld {
 
   private buildKailasagiriAndRopeway(): void {
     // Sculpted continuous coastal Kailasagiri mountain ridges (replacing giant spheres!)
-    const hillFrontMat = this.makePBR('kailasaFrontPBR', VIZAG_PALETTE.naturalPalmGreen, 0.9);
-    const hillMidMat = this.makePBR('kailasaMidPBR', '#447e56', 0.92);
-    const hillBackMat = this.makePBR('kailasaBackPBR', '#588c82', 0.94);
+    const hillFrontMat = this.makeMatte('kailasaFrontMat', VIZAG_PALETTE.naturalPalmGreen);
+    const hillMidMat = this.makeMatte('kailasaMidMat', '#447e56');
+    const hillBackMat = this.makeMatte('kailasaBackMat', '#588c82');
 
     const ridge1 = createCoastalHillRidge('kailasaRidge1', 72, 26, 20, 1.2, this.scene);
     ridge1.position = new Vector3(-22, -1, 49);
     ridge1.material = hillFrontMat;
     ridge1.parent = this.worldRoot;
+    ridge1.freezeWorldMatrix();
 
     const ridge2 = createCoastalHillRidge('kailasaRidge2', 84, 30, 30, 3.8, this.scene);
     ridge2.position = new Vector3(16, -1, 56);
     ridge2.material = hillMidMat;
     ridge2.parent = this.worldRoot;
+    ridge2.freezeWorldMatrix();
 
     const ridge3 = createCoastalHillRidge('kailasaRidge3', 110, 32, 26, 6.4, this.scene);
     ridge3.position = new Vector3(-2, -1, 68);
     ridge3.material = hillBackMat;
     ridge3.parent = this.worldRoot;
+    ridge3.freezeWorldMatrix();
 
     // Kailasagiri hilltop viewpoint pavilion & arch
-    const pavMat = this.makePBR('kailasaPavPBR', VIZAG_PALETTE.sunlitCream, 0.78);
+    const pavMat = this.makeMatte('kailasaPavMat', VIZAG_PALETTE.sunlitCream);
     const pavBase = createBeveledSlab('kailasaPavBase', 5.2, 0.8, 3.2, this.scene, { bevel: 0.14 });
     pavBase.position = new Vector3(17, 23.2, 52);
     pavBase.material = pavMat;
     pavBase.parent = this.worldRoot;
 
-    const arch = MeshBuilder.CreateTorus('kailasaArch', { diameter: 4.2, thickness: 0.36, tessellation: 22 }, this.scene);
+    const arch = CreateTorus('kailasaArch', { diameter: 4.2, thickness: 0.36, tessellation: 22 }, this.scene);
     arch.position = new Vector3(17, 24.4, 52);
     arch.material = pavMat;
     arch.parent = this.worldRoot;
@@ -629,7 +687,7 @@ export class VizagWorld {
       pylon.parent = this.worldRoot;
     }
 
-    const cable = MeshBuilder.CreateTube(
+    const cable = CreateTube(
       'ropewayCable',
       { path: [this.ropeStart, this.ropeEnd], radius: 0.08, tessellation: 8 },
       this.scene
@@ -643,7 +701,7 @@ export class VizagWorld {
       const carRoot = new TransformNode(`ropeCar_${i}`, this.scene);
       carRoot.parent = this.worldRoot;
 
-      const hanger = MeshBuilder.CreateCylinder(`ropeHanger_${i}`, { height: 0.9, diameter: 0.08, tessellation: 8 }, this.scene);
+      const hanger = CreateCylinder(`ropeHanger_${i}`, { height: 0.9, diameter: 0.08, tessellation: 8 }, this.scene);
       hanger.position.y = -0.45;
       hanger.material = steelMat;
       hanger.parent = carRoot;
@@ -772,8 +830,8 @@ export class VizagWorld {
   }
 
   private buildParallaxSkyElements(): void {
-    const cloudMat = this.makePBR('cloudPBR', '#f8f6f0', 0.96);
-    const birdMat = this.makePBR('birdPBR', '#f7f4ec', 0.75);
+    const cloudMat = this.makeMatte('cloudMat', '#f8f6f0');
+    const birdMat = this.makeMatte('birdMat', '#f7f4ec');
 
     // Sculpted multi-puff clouds
     for (let i = 0; i < 12; i++) {
@@ -873,12 +931,12 @@ export class VizagWorld {
         this.scene,
         { radialSegments: 16, verticalSubdivisions: 2 }
       );
-      env.material = this.makePBR(`balMat_${i}`, balColors[i], 0.72);
+      env.material = this.makeMatte(`balMat_${i}`, balColors[i]);
       env.parent = bRoot;
 
       const basket = createBeveledSlab(`balBasket_${i}`, 0.6, 0.48, 0.6, this.scene, { bevel: 0.08 });
       basket.position.y = -1.9;
-      basket.material = this.makePBR(`balBasMat_${i}`, '#7d5636', 0.85);
+      basket.material = this.makeMatte(`balBasMat_${i}`, '#7d5636');
       basket.parent = bRoot;
 
       const bx = -13 + i * 13.5;

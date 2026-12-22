@@ -1,20 +1,17 @@
-import {
-  Color3,
-  CubeTexture,
-  DefaultRenderingPipeline,
-  DirectionalLight,
-  Engine,
-  FreeCamera,
-  HemisphericLight,
-  ImageProcessingConfiguration,
-  Matrix,
-  Mesh,
-  MeshBuilder,
-  Scene,
-  ShadowGenerator,
-  StandardMaterial,
-  Vector3,
-} from '@babylonjs/core';
+import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
+import { Engine } from '@babylonjs/core/Engines/engine';
+import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
+import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
+import { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
+import '@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent';
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
+import { CubeTexture } from '@babylonjs/core/Materials/Textures/cubeTexture';
+import '@babylonjs/core/Materials/Textures/Loaders/envTextureLoader';
+import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { CreateGround } from '@babylonjs/core/Meshes/Builders/groundBuilder';
+import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { Scene } from '@babylonjs/core/scene';
 import { SoundManager } from '../audio/SoundManager';
 import { BavaCharacter } from '../character/BavaCharacter';
 import { HazardManager } from '../hazards/HazardManager';
@@ -22,9 +19,12 @@ import { PlatformManager } from '../platforms/PlatformManager';
 import { createLandingRingTexture } from '../utils/proceduralTextures';
 import { VizagWorld } from '../world/VizagWorld';
 import { GAME_CONSTANTS, TELUGU_LINES } from './constants';
+import { detectDeviceQuality, type QualityProfile } from './DeviceQuality';
 import { InputController } from './InputController';
 import { ParticleEffects } from './ParticleEffects';
 import { CalloutEvent, GameState, GameStats, HazardWarning } from './types';
+
+export type LoadProgressCallback = (percent: number, status: string) => void;
 
 export interface GameCallbacks {
   onStateChange: (state: GameState, stats: GameStats, reason?: 'fall' | 'hazard') => void;
@@ -56,17 +56,20 @@ export class BavaGame {
   private readonly camera: FreeCamera;
   private readonly dirLight: DirectionalLight;
   private readonly shadowGenerator: ShadowGenerator | null;
+  public readonly quality: QualityProfile;
 
-  private readonly bava: BavaCharacter;
-  private readonly world: VizagWorld;
-  private readonly platforms: PlatformManager;
-  private readonly hazards: HazardManager;
-  private readonly particles: ParticleEffects;
+  private bava!: BavaCharacter;
+  private world!: VizagWorld;
+  private platforms!: PlatformManager;
+  private hazards!: HazardManager;
+  private particles!: ParticleEffects;
   private readonly landingRing: Mesh;
 
   public readonly sound: SoundManager;
   private readonly input: InputController;
   private readonly callbacks: GameCallbacks;
+  private disposed = false;
+  private warmUpTimer: number | null = null;
   private readonly resizeObserver: ResizeObserver | null = null;
 
   private state: GameState = 'title';
@@ -105,7 +108,17 @@ export class BavaGame {
   private highestLandedY: number = 0;
   private celebratedNewBest: boolean = false;
 
-  constructor(canvas: HTMLCanvasElement, callbacks: GameCallbacks) {
+  public static async create(
+    canvas: HTMLCanvasElement,
+    callbacks: GameCallbacks,
+    onProgress?: LoadProgressCallback
+  ): Promise<BavaGame> {
+    const game = new BavaGame(canvas, callbacks);
+    await game.initialize(onProgress);
+    return game;
+  }
+
+  private constructor(canvas: HTMLCanvasElement, callbacks: GameCallbacks) {
     this.canvas = canvas;
     this.callbacks = callbacks;
     this.sound = new SoundManager();
@@ -116,18 +129,11 @@ export class BavaGame {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.engine.setHardwareScalingLevel(Math.min(1.5, 1 / Math.min(2, window.devicePixelRatio || 1)));
+    this.quality = detectDeviceQuality(this.engine._gl);
+    const effectiveDpr = Math.min(this.quality.maxDpr, window.devicePixelRatio || 1);
+    this.engine.setHardwareScalingLevel(1 / effectiveDpr);
 
     this.scene = new Scene(this.engine);
-
-    // Coastal Image-Based Lighting (IBL) for realistic PBR material response
-    try {
-      const envTex = CubeTexture.CreateFromPrefilteredData('/textures/coastal.env', this.scene);
-      this.scene.environmentTexture = envTex;
-      this.scene.environmentIntensity = 0.78;
-    } catch {
-      // Fallback safely if environment file unavailable
-    }
 
     // Subtle coastal atmospheric sea-mist depth (keeps foreground crisp & rich)
     this.scene.fogMode = Scene.FOGMODE_EXP2;
@@ -143,55 +149,33 @@ export class BavaGame {
 
     // Warm coastal daylight lighting setup
     const hemi = new HemisphericLight('coastalHemi', new Vector3(0.15, 1, -0.3), this.scene);
-    hemi.intensity = 0.62;
+    hemi.intensity = this.quality.useEnvironmentIBL ? 0.62 : 0.92;
     hemi.diffuse = new Color3(0.92, 0.97, 1.0);
     hemi.groundColor = new Color3(0.32, 0.56, 0.62);
 
     this.dirLight = new DirectionalLight('sunDirLight', new Vector3(-0.38, -0.82, 0.42).normalize(), this.scene);
     this.dirLight.position = new Vector3(8, 22, -10);
-    this.dirLight.intensity = 1.85;
+    this.dirLight.intensity = this.quality.useEnvironmentIBL ? 1.85 : 2.15;
     this.dirLight.diffuse = new Color3(1.0, 0.93, 0.8);
 
-    // Clean lightweight post-processing: FXAA + ACES Filmic Tone Mapping
-    try {
-      const pipeline = new DefaultRenderingPipeline('vizagPipeline', false, this.scene, [this.camera]);
-      pipeline.fxaaEnabled = true;
-      pipeline.samples = 1;
-      pipeline.imageProcessingEnabled = true;
-      pipeline.imageProcessing.toneMappingEnabled = true;
-      pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      pipeline.imageProcessing.exposure = 1.0;
-      pipeline.imageProcessing.contrast = 1.14;
-      pipeline.bloomEnabled = false;
-    } catch {
-      // Safe fallback on limited WebGL contexts
-    }
-
-    // Soft shadows for Bava and platforms
-    try {
-      this.shadowGenerator = new ShadowGenerator(1024, this.dirLight);
-      this.shadowGenerator.usePercentageCloserFiltering = true;
-      this.shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_LOW;
-      this.shadowGenerator.bias = 0.002;
-    } catch {
+    // Soft shadows (scaled by hardware tier, skipped on weak mobile GPUs)
+    if (this.quality.shadowMapSize > 0) {
+      try {
+        this.shadowGenerator = new ShadowGenerator(this.quality.shadowMapSize, this.dirLight);
+        this.shadowGenerator.usePercentageCloserFiltering = this.quality.usePcfShadows;
+        if (this.quality.usePcfShadows) {
+          this.shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_LOW;
+        }
+        this.shadowGenerator.bias = 0.002;
+      } catch {
+        this.shadowGenerator = null;
+      }
+    } else {
       this.shadowGenerator = null;
     }
 
-    // Build World, Character, Managers
-    this.world = new VizagWorld(this.scene);
-    this.bava = new BavaCharacter(this.scene);
-    if (this.shadowGenerator) {
-      for (const m of this.bava.getShadowMeshes()) {
-        this.shadowGenerator.addShadowCaster(m, false);
-      }
-    }
-
-    this.platforms = new PlatformManager(this.scene, this.shadowGenerator);
-    this.hazards = new HazardManager(this.scene);
-    this.particles = new ParticleEffects(this.scene);
-
     // Crisp drop-shadow landing ring directly beneath Bava on the next platform
-    this.landingRing = MeshBuilder.CreateGround('bavaLandingRing', { width: 1.2, height: 1.2 }, this.scene);
+    this.landingRing = CreateGround('bavaLandingRing', { width: 1.2, height: 1.2 }, this.scene);
     const ringMat = new StandardMaterial('landingRingMat', this.scene);
     ringMat.diffuseTexture = createLandingRingTexture(this.scene);
     ringMat.diffuseTexture.hasAlpha = true;
@@ -199,15 +183,11 @@ export class BavaGame {
     ringMat.disableLighting = true;
     ringMat.emissiveColor = new Color3(1, 1, 1);
     ringMat.zOffset = -2;
+    ringMat.freeze();
     this.landingRing.material = ringMat;
     this.landingRing.isVisible = false;
 
     this.stats = this.loadInitialStats();
-    this.recomputeResponsiveBounds();
-    this.platforms.setPlayableBounds(this.bounds.arenaHalfWidth, this.bounds.platformWidthScale);
-    this.hazards.setPlayableBounds(this.bounds.arenaHalfWidth, this.bounds.visibleHalfWidth);
-    this.platforms.reset();
-    this.platforms.setTitleMode(true);
 
     this.input = new InputController(
       canvas,
@@ -234,8 +214,96 @@ export class BavaGame {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
       this.resizeObserver.observe(canvas.parentElement);
     }
+  }
 
-    // Start render loop
+  private async initialize(onProgress?: LoadProgressCallback): Promise<void> {
+    const t0 = performance.now();
+    const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+    onProgress?.(40, 'Painting Vizag coastline...');
+    await nextFrame();
+    if (this.disposed) return;
+
+    // Coastal Image-Based Lighting (skipped on low-tier phones to avoid 205KB download + shader cost)
+    if (this.quality.useEnvironmentIBL) {
+      try {
+        const envTex = CubeTexture.CreateFromPrefilteredData('/textures/coastal.env', this.scene);
+        this.scene.environmentTexture = envTex;
+        this.scene.environmentIntensity = 0.78;
+      } catch {
+        // Fallback safely if environment file unavailable
+      }
+    }
+
+    // Load ACES post-processing pipeline ONLY on high-tier devices
+    if (this.quality.usePostProcessing) {
+      try {
+        const [{ DefaultRenderingPipeline }, { ImageProcessingConfiguration }] = await Promise.all([
+          import('@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline'),
+          import('@babylonjs/core/Materials/imageProcessingConfiguration'),
+        ]);
+        if (this.disposed) return;
+        const pipeline = new DefaultRenderingPipeline('vizagPipeline', false, this.scene, [this.camera]);
+        pipeline.fxaaEnabled = true;
+        pipeline.samples = 1;
+        pipeline.imageProcessingEnabled = true;
+        pipeline.imageProcessing.toneMappingEnabled = true;
+        pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+        pipeline.imageProcessing.exposure = 1.0;
+        pipeline.imageProcessing.contrast = 1.14;
+        pipeline.bloomEnabled = false;
+      } catch {
+        // Safe fallback on limited WebGL contexts
+      }
+    }
+
+    this.world = new VizagWorld(this.scene, this.quality);
+    onProgress?.(62, 'Calling Bava to RK Beach...');
+    await nextFrame();
+    if (this.disposed) return;
+
+    this.bava = new BavaCharacter(this.scene, this.quality);
+    if (this.shadowGenerator) {
+      for (const m of this.bava.getShadowMeshes()) {
+        this.shadowGenerator.addShadowCaster(m, false);
+      }
+    }
+
+    onProgress?.(78, 'Setting up coastal bounce pads...');
+    await nextFrame();
+    if (this.disposed) return;
+
+    this.platforms = new PlatformManager(this.scene, this.shadowGenerator, this.quality);
+    this.hazards = new HazardManager(this.scene);
+    this.particles = new ParticleEffects(this.scene, this.quality.maxParticles);
+
+    this.recomputeResponsiveBounds();
+    this.platforms.setPlayableBounds(this.bounds.arenaHalfWidth, this.bounds.platformWidthScale);
+    this.hazards.setPlayableBounds(this.bounds.arenaHalfWidth, this.bounds.visibleHalfWidth);
+    this.platforms.reset();
+    this.platforms.setTitleMode(true);
+
+    onProgress?.(92, 'Preparing first bounce...');
+    await nextFrame();
+    if (this.disposed) return;
+
+    // Compile initial visible shaders & render first frame before revealing menu
+    this.update(0);
+    this.scene.render();
+
+    const initMs = Math.round(performance.now() - t0);
+    (window as Window & { __bavaDiagnostics?: Record<string, unknown> }).__bavaDiagnostics = {
+      qualityTier: this.quality.tier,
+      maxDpr: this.quality.maxDpr,
+      textureSize: this.quality.textureSize,
+      shadowMapSize: this.quality.shadowMapSize,
+      useEnvironmentIBL: this.quality.useEnvironmentIBL,
+      usePostProcessing: this.quality.usePostProcessing,
+      sceneInitMs: initMs,
+    };
+
+    onProgress?.(100, 'Ready aa Bava?!');
+
     this.engine.runRenderLoop(() => {
       const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
       this.update(dt);
@@ -243,6 +311,14 @@ export class BavaGame {
     });
 
     this.callbacks.onStateChange(this.state, { ...this.stats });
+
+    // Pre-warm secondary hazard & late-tier platform materials quietly while on the menu
+    this.warmUpTimer = window.setTimeout(() => {
+      if (!this.disposed) {
+        this.platforms.warmUpSecondaryMaterials();
+        this.hazards.warmUpMaterials();
+      }
+    }, 650);
   }
 
   /**
@@ -368,8 +444,13 @@ export class BavaGame {
   };
 
   private handleResize = (): void => {
+    if (this.disposed) return;
+    const effectiveDpr = Math.min(this.quality.maxDpr, window.devicePixelRatio || 1);
+    this.engine.setHardwareScalingLevel(1 / effectiveDpr);
     this.engine.resize();
     this.recomputeResponsiveBounds();
+
+    if (!this.platforms || !this.hazards || !this.bava) return;
 
     this.platforms.setPlayableBounds(this.bounds.arenaHalfWidth, this.bounds.platformWidthScale);
     this.platforms.clampUpcomingPlatformsToBounds(this.camY);
@@ -867,6 +948,11 @@ export class BavaGame {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    if (this.warmUpTimer !== null) {
+      window.clearTimeout(this.warmUpTimer);
+      this.warmUpTimer = null;
+    }
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('orientationchange', this.handleResize);
     window.removeEventListener('pointerdown', this.handleFirstAudioUnlock);

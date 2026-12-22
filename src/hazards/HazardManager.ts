@@ -1,12 +1,11 @@
-import {
-  Color3,
-  Mesh,
-  MeshBuilder,
-  PBRMaterial,
-  Scene,
-  TransformNode,
-  Vector3,
-} from '@babylonjs/core';
+import { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
+import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
+import { CreateTube } from '@babylonjs/core/Meshes/Builders/tubeBuilder';
+import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import type { Scene } from '@babylonjs/core/scene';
 import { GAME_CONSTANTS } from '../game/constants';
 import { HazardType, HazardWarning } from '../game/types';
 import { createBeveledSlab, createCurvedPalmFrond, createLoftedForm } from '../utils/meshSculptor';
@@ -39,6 +38,17 @@ export interface HazardCheckResult {
   nearMissY: number;
 }
 
+interface HazardMaterials {
+  crowMat: PBRMaterial;
+  beakMat: PBRMaterial;
+  eyeWhiteMat: PBRMaterial;
+  chappalSoleMat: PBRMaterial;
+  chappalStrapMat: PBRMaterial;
+  coconutMat: PBRMaterial;
+  coconutHuskMat: PBRMaterial;
+  beachBallMat: PBRMaterial;
+}
+
 /**
  * Coastal Andhra themed 3D hazards (v0.2) with sculpted organic models,
  * PBR materials, pre-entry edge warnings, and fair predictable trajectories.
@@ -51,30 +61,35 @@ export class HazardManager {
   private arenaHalfWidth: number = 5.4;
   private visibleHalfWidth: number = 9.5;
 
-  private readonly crowMat: PBRMaterial;
-  private readonly beakMat: PBRMaterial;
-  private readonly eyeWhiteMat: PBRMaterial;
-  private readonly chappalSoleMat: PBRMaterial;
-  private readonly chappalStrapMat: PBRMaterial;
-  private readonly coconutMat: PBRMaterial;
-  private readonly coconutHuskMat: PBRMaterial;
-  private readonly beachBallMat: PBRMaterial;
+  private mats: HazardMaterials | null = null;
 
   constructor(scene: Scene) {
     this.scene = scene;
+  }
 
-    this.crowMat = this.makePBR('hzCrowPBR', '#23262e', 0.52, 0.08);
-    this.beakMat = this.makePBR('hzBeakPBR', '#e0a43b', 0.48, 0.05);
-    this.eyeWhiteMat = this.makePBR('hzEyePBR', '#faf7f0', 0.25, 0.0);
-    this.chappalSoleMat = this.makePBR('hzChappalSolePBR', VIZAG_PALETTE.seaGlassTurquoise, 0.72, 0.0);
-    this.chappalStrapMat = this.makePBR('hzChappalStrapPBR', VIZAG_PALETTE.mutedCoral, 0.68, 0.0);
-    this.coconutMat = this.makePBR('hzCoconutPBR', '#6e4527', 0.86, 0.0);
-    this.coconutHuskMat = this.makePBR('hzCocoHuskPBR', VIZAG_PALETTE.naturalPalmGreen, 0.78, 0.0);
+  public warmUpMaterials(): void {
+    this.ensureMaterials();
+  }
 
-    this.beachBallMat = new PBRMaterial('hzBeachBallPBR', scene);
-    this.beachBallMat.albedoTexture = createBeachBallTexture(scene);
-    this.beachBallMat.roughness = 0.26;
-    this.beachBallMat.metallic = 0.0;
+  private ensureMaterials(): HazardMaterials {
+    if (!this.mats) {
+      const beachBallMat = new PBRMaterial('hzBeachBallPBR', this.scene);
+      beachBallMat.albedoTexture = createBeachBallTexture(this.scene);
+      beachBallMat.roughness = 0.26;
+      beachBallMat.metallic = 0.0;
+
+      this.mats = {
+        crowMat: this.makePBR('hzCrowPBR', '#23262e', 0.52, 0.08),
+        beakMat: this.makePBR('hzBeakPBR', '#e0a43b', 0.48, 0.05),
+        eyeWhiteMat: this.makePBR('hzEyePBR', '#faf7f0', 0.25, 0.0),
+        chappalSoleMat: this.makePBR('hzChappalSolePBR', VIZAG_PALETTE.seaGlassTurquoise, 0.72, 0.0),
+        chappalStrapMat: this.makePBR('hzChappalStrapPBR', VIZAG_PALETTE.mutedCoral, 0.68, 0.0),
+        coconutMat: this.makePBR('hzCoconutPBR', '#6e4527', 0.86, 0.0),
+        coconutHuskMat: this.makePBR('hzCocoHuskPBR', VIZAG_PALETTE.naturalPalmGreen, 0.78, 0.0),
+        beachBallMat,
+      };
+    }
+    return this.mats;
   }
 
   private makePBR(name: string, hex: string, roughness: number, metallic: number): PBRMaterial {
@@ -225,6 +240,7 @@ export class HazardManager {
   }
 
   private buildCrowMesh(root: TransformNode, dir: number): { leftWing: Mesh; rightWing: Mesh } {
+    const m = this.ensureMaterials();
     const body = createLoftedForm(
       'crowBody',
       [
@@ -237,7 +253,7 @@ export class HazardManager {
       { radialSegments: 14, verticalSubdivisions: 2 }
     );
     body.rotation.z = -dir * (Math.PI / 2);
-    body.material = this.crowMat;
+    body.material = m.crowMat;
     body.parent = root;
 
     const beak = createLoftedForm(
@@ -251,39 +267,40 @@ export class HazardManager {
     );
     beak.rotation.z = -dir * (Math.PI / 2);
     beak.position = new Vector3(dir * 0.4, 0.06, 0);
-    beak.material = this.beakMat;
+    beak.material = m.beakMat;
     beak.parent = root;
 
-    const eye = MeshBuilder.CreateSphere('crowEye', { diameter: 0.09, segments: 8 }, this.scene);
+    const eye = CreateSphere('crowEye', { diameter: 0.09, segments: 8 }, this.scene);
     eye.position = new Vector3(dir * 0.3, 0.1, -0.12);
-    eye.material = this.eyeWhiteMat;
+    eye.material = m.eyeWhiteMat;
     eye.parent = root;
 
     const leftWing = createCurvedPalmFrond('crowLW', 0.56, 0.24, -0.08, this.scene);
     leftWing.rotation.y = Math.PI / 2;
     leftWing.position = new Vector3(0, 0.08, 0.08);
-    leftWing.material = this.crowMat;
+    leftWing.material = m.crowMat;
     leftWing.parent = root;
 
     const rightWing = createCurvedPalmFrond('crowRW', 0.56, 0.24, -0.08, this.scene);
     rightWing.rotation.y = -Math.PI / 2;
     rightWing.position = new Vector3(0, 0.08, -0.08);
-    rightWing.material = this.crowMat;
+    rightWing.material = m.crowMat;
     rightWing.parent = root;
 
     return { leftWing, rightWing };
   }
 
   private buildChappalMesh(root: TransformNode): void {
+    const m = this.ensureMaterials();
     // Contoured rounded rubber sandal sole + Y-strap
     const sole = createBeveledSlab('chappalSole', 0.82, 0.13, 0.38, this.scene, {
       bevel: 0.06,
       edgeNoise: 0.02,
     });
-    sole.material = this.chappalSoleMat;
+    sole.material = m.chappalSoleMat;
     sole.parent = root;
 
-    const strap = MeshBuilder.CreateTube(
+    const strap = CreateTube(
       'chappalStrap',
       {
         path: [
@@ -296,11 +313,12 @@ export class HazardManager {
       },
       this.scene
     );
-    strap.material = this.chappalStrapMat;
+    strap.material = m.chappalStrapMat;
     strap.parent = root;
   }
 
   private buildCoconutMesh(root: TransformNode): void {
+    const m = this.ensureMaterials();
     const nut = createLoftedForm(
       'coconutBody',
       [
@@ -312,7 +330,7 @@ export class HazardManager {
       this.scene,
       { radialSegments: 14, verticalSubdivisions: 2 }
     );
-    nut.material = this.coconutMat;
+    nut.material = m.coconutMat;
     nut.parent = root;
 
     const cap = createLoftedForm(
@@ -324,13 +342,14 @@ export class HazardManager {
       this.scene,
       { radialSegments: 10, verticalSubdivisions: 1 }
     );
-    cap.material = this.coconutHuskMat;
+    cap.material = m.coconutHuskMat;
     cap.parent = root;
   }
 
   private buildBeachBallMesh(root: TransformNode): void {
-    const ball = MeshBuilder.CreateSphere('beachBall', { diameter: 0.94, segments: 18 }, this.scene);
-    ball.material = this.beachBallMat;
+    const m = this.ensureMaterials();
+    const ball = CreateSphere('beachBall', { diameter: 0.94, segments: 18 }, this.scene);
+    ball.material = m.beachBallMat;
     ball.parent = root;
   }
 

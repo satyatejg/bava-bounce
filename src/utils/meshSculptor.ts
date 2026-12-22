@@ -1,10 +1,8 @@
-import {
-  Mesh,
-  MeshBuilder,
-  Scene,
-  Vector3,
-  VertexData,
-} from '@babylonjs/core';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { CreateTube } from '@babylonjs/core/Meshes/Builders/tubeBuilder';
+import { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
+import type { Scene } from '@babylonjs/core/scene';
 
 export interface LoftRing {
   y: number;
@@ -155,14 +153,6 @@ export function createBeveledSlab(
   const segX = options.segmentsX ?? 12;
   const segZ = options.segmentsZ ?? 8;
 
-  // Build rounded box by projecting subdivided cube grid onto a rounded super-box
-  const box = MeshBuilder.CreateBox(
-    `${name}_tmp`,
-    { width, height, depth },
-    scene
-  );
-  box.dispose();
-
   // Procedural lofted bevelled-rectangle prism with rounded corners and top/bottom chamfers
   const rings = 5; // bottom center-ish, bottom bevel, mid, top bevel, top center-ish
   const perimeterPts = (segX + segZ) * 2;
@@ -309,7 +299,7 @@ export function createHelixSpring(
     const ang = t * turns * Math.PI * 2;
     pts.push(new Vector3(Math.cos(ang) * coilRadius, t * height, Math.sin(ang) * coilRadius));
   }
-  return MeshBuilder.CreateTube(name, { path: pts, radius: wireRadius, tessellation: 10, cap: Mesh.CAP_ALL }, scene);
+  return CreateTube(name, { path: pts, radius: wireRadius, tessellation: 10, cap: Mesh.CAP_ALL }, scene);
 }
 
 /**

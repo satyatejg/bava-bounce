@@ -1,12 +1,15 @@
-import {
-  Color3,
-  Mesh,
-  MeshBuilder,
-  PBRMaterial,
-  Scene,
-  TransformNode,
-  Vector3,
-} from '@babylonjs/core';
+import { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
+import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { CreateCapsule } from '@babylonjs/core/Meshes/Builders/capsuleBuilder';
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder';
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder';
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder';
+import { CreateTube } from '@babylonjs/core/Meshes/Builders/tubeBuilder';
+import { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import type { Scene } from '@babylonjs/core/scene';
+import type { QualityProfile } from '../game/DeviceQuality';
 import { BavaExpression } from '../game/types';
 import { createLoftedForm } from '../utils/meshSculptor';
 import { createBavaShirtMaps, createDenimMaps, VIZAG_PALETTE } from '../utils/pbrTextures';
@@ -68,7 +71,9 @@ export class BavaCharacter {
   private slipSpin: number = 0;
   private slipTimer: number = 0;
 
-  constructor(scene: Scene) {
+  constructor(scene: Scene, quality?: QualityProfile) {
+    const texSize = quality?.textureSize ?? 256;
+    const useNormal = quality?.useNormalMaps ?? true;
     this.root = new TransformNode('bavaRoot', scene);
     this.squashNode = new TransformNode('bavaSquash', scene);
     this.squashNode.parent = this.root;
@@ -84,21 +89,25 @@ export class BavaCharacter {
     const hairMat = this.makePBR('bavaHairMat', Color3.FromHexString('#1d1a22'), 0.44, 0.04, scene);
     const lashMat = this.makePBR('bavaLashMat', Color3.FromHexString('#1b171f'), 0.48, 0.02, scene);
 
-    const shirtMaps = createBavaShirtMaps(scene);
+    const shirtMaps = createBavaShirtMaps(scene, texSize, useNormal);
     const shirtMat = new PBRMaterial('bavaShirtPBR', scene);
     shirtMat.albedoTexture = shirtMaps.albedo;
-    shirtMat.bumpTexture = shirtMaps.bump;
-    shirtMat.bumpTexture.level = 0.55;
+    if (shirtMaps.bump) {
+      shirtMat.bumpTexture = shirtMaps.bump;
+      shirtMat.bumpTexture.level = 0.55;
+    }
     shirtMat.roughness = 0.88;
     shirtMat.metallic = 0.0;
 
     const collarMat = this.makePBR('bavaCollarMat', Color3.FromHexString(VIZAG_PALETTE.deepOceanTeal), 0.85, 0.0, scene);
 
-    const denimMaps = createDenimMaps(scene);
+    const denimMaps = createDenimMaps(scene, texSize, useNormal);
     const jeansMat = new PBRMaterial('bavaDenimPBR', scene);
     jeansMat.albedoTexture = denimMaps.albedo;
-    jeansMat.bumpTexture = denimMaps.bump;
-    jeansMat.bumpTexture.level = 0.65;
+    if (denimMaps.bump) {
+      jeansMat.bumpTexture = denimMaps.bump;
+      jeansMat.bumpTexture.level = 0.65;
+    }
     jeansMat.roughness = 0.84;
     jeansMat.metallic = 0.0;
 
@@ -145,7 +154,7 @@ export class BavaCharacter {
     torso.material = shirtMat;
 
     const collar = this.track(
-      MeshBuilder.CreateTorus('bavaCollar', { diameter: 0.21, thickness: 0.036, tessellation: 20 }, scene)
+      CreateTorus('bavaCollar', { diameter: 0.21, thickness: 0.036, tessellation: 20 }, scene)
     );
     collar.parent = this.bodyPivot;
     collar.position = new Vector3(0, 0.47, -0.01);
@@ -160,7 +169,7 @@ export class BavaCharacter {
 
     for (const side of [-1, 1]) {
       const lens = this.track(
-        MeshBuilder.CreateCylinder(`bavaCollarLens_${side}`, { height: 0.01, diameter: 0.068, tessellation: 14 }, scene)
+        CreateCylinder(`bavaCollarLens_${side}`, { height: 0.01, diameter: 0.068, tessellation: 14 }, scene)
       );
       lens.parent = this.collarGlasses;
       lens.rotation.x = Math.PI / 2;
@@ -169,7 +178,7 @@ export class BavaCharacter {
       lens.material = glassesLensMat;
 
       const rim = this.track(
-        MeshBuilder.CreateTorus(`bavaCollarRim_${side}`, { diameter: 0.07, thickness: 0.008, tessellation: 14 }, scene)
+        CreateTorus(`bavaCollarRim_${side}`, { diameter: 0.07, thickness: 0.008, tessellation: 14 }, scene)
       );
       rim.parent = this.collarGlasses;
       rim.scaling = new Vector3(1.15, 0.85, 1);
@@ -177,7 +186,7 @@ export class BavaCharacter {
       rim.material = glassesFrameMat;
     }
     const gBridge = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'bavaCollarBridge',
         { path: [new Vector3(-0.02, -0.015, 0), new Vector3(0, -0.01, -0.003), new Vector3(0.02, -0.015, 0)], radius: 0.004 },
         scene
@@ -311,27 +320,27 @@ export class BavaCharacter {
       eyeGroup.rotation.y = side * 0.18;
 
       const sclera = this.track(
-        MeshBuilder.CreateSphere(`bavaSclera_${side}`, { diameterX: 0.05, diameterY: 0.042, diameterZ: 0.028, segments: 14 }, scene)
+        CreateSphere(`bavaSclera_${side}`, { diameterX: 0.05, diameterY: 0.042, diameterZ: 0.028, segments: 14 }, scene)
       );
       sclera.parent = eyeGroup;
       sclera.material = scleraMat;
 
       const iris = this.track(
-        MeshBuilder.CreateSphere(`bavaIris_${side}`, { diameterX: 0.029, diameterY: 0.031, diameterZ: 0.016, segments: 12 }, scene)
+        CreateSphere(`bavaIris_${side}`, { diameterX: 0.029, diameterY: 0.031, diameterZ: 0.016, segments: 12 }, scene)
       );
       iris.parent = eyeGroup;
       iris.position = new Vector3(-side * 0.002, 0.0, -0.011);
       iris.material = irisMat;
 
       const pupil = this.track(
-        MeshBuilder.CreateSphere(`bavaPupil_${side}`, { diameterX: 0.015, diameterY: 0.016, diameterZ: 0.008, segments: 10 }, scene)
+        CreateSphere(`bavaPupil_${side}`, { diameterX: 0.015, diameterY: 0.016, diameterZ: 0.008, segments: 10 }, scene)
       );
       pupil.parent = eyeGroup;
       pupil.position = new Vector3(-side * 0.002, 0.0, -0.017);
       pupil.material = pupilMat;
 
       const catchlight = this.track(
-        MeshBuilder.CreateSphere(`bavaCatch_${side}`, { diameter: 0.008, segments: 8 }, scene)
+        CreateSphere(`bavaCatch_${side}`, { diameter: 0.008, segments: 8 }, scene)
       );
       catchlight.parent = eyeGroup;
       catchlight.position = new Vector3(0.007, 0.008, -0.02);
@@ -339,7 +348,7 @@ export class BavaCharacter {
 
       // Curved upper lash rim
       const lashCurve = this.track(
-        MeshBuilder.CreateTube(
+        CreateTube(
           `bavaLash_${side}`,
           {
             path: [
@@ -357,7 +366,7 @@ export class BavaCharacter {
       lashCurve.material = lashMat;
 
       const upperLid = this.track(
-        MeshBuilder.CreateSphere(`bavaUpperLid_${side}`, { diameterX: 0.054, diameterY: 0.034, diameterZ: 0.034, segments: 12 }, scene)
+        CreateSphere(`bavaUpperLid_${side}`, { diameterX: 0.054, diameterY: 0.034, diameterZ: 0.034, segments: 12 }, scene)
       );
       upperLid.parent = eyeGroup;
       upperLid.position = new Vector3(0, 0.016, -0.002);
@@ -365,7 +374,7 @@ export class BavaCharacter {
       upperLid.material = skinMat;
 
       const lowerLid = this.track(
-        MeshBuilder.CreateSphere(`bavaLowerLid_${side}`, { diameterX: 0.052, diameterY: 0.026, diameterZ: 0.032, segments: 10 }, scene)
+        CreateSphere(`bavaLowerLid_${side}`, { diameterX: 0.052, diameterY: 0.026, diameterZ: 0.032, segments: 10 }, scene)
       );
       lowerLid.parent = eyeGroup;
       lowerLid.position = new Vector3(0, -0.017, -0.002);
@@ -387,7 +396,7 @@ export class BavaCharacter {
     // Expressive tapered spline eyebrows
     const buildSplineBrow = (side: number) => {
       const brow = this.track(
-        MeshBuilder.CreateTube(
+        CreateTube(
           `bavaBrow_${side}`,
           {
             path: [
@@ -414,7 +423,7 @@ export class BavaCharacter {
     // Classic neat curved Telugu Handlebar Moustache hugging upper lip
     const buildSplineStache = (side: number) => {
       const stache = this.track(
-        MeshBuilder.CreateTube(
+        CreateTube(
           `bavaStache_${side}`,
           {
             path: [
@@ -447,7 +456,7 @@ export class BavaCharacter {
     this.mouthConfident.parent = this.headPivot;
     this.mouthConfident.position = new Vector3(0, 0.075, -0.138);
     const confLine = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthConfLine',
         {
           path: [
@@ -471,14 +480,14 @@ export class BavaCharacter {
     this.mouthSurprised.parent = this.headPivot;
     this.mouthSurprised.position = new Vector3(0, 0.072, -0.138);
     const surpRim = this.track(
-      MeshBuilder.CreateTorus('mouthSurpRim', { diameter: 0.028, thickness: 0.009, tessellation: 14 }, scene)
+      CreateTorus('mouthSurpRim', { diameter: 0.028, thickness: 0.009, tessellation: 14 }, scene)
     );
     surpRim.rotation.x = Math.PI / 2;
     surpRim.scaling = new Vector3(0.95, 1, 1.2);
     surpRim.material = lipMat;
     surpRim.parent = this.mouthSurprised;
     const surpHole = this.track(
-      MeshBuilder.CreateSphere('mouthSurpHole', { diameterX: 0.024, diameterY: 0.028, diameterZ: 0.012, segments: 10 }, scene)
+      CreateSphere('mouthSurpHole', { diameterX: 0.024, diameterY: 0.028, diameterZ: 0.012, segments: 10 }, scene)
     );
     surpHole.position.z = 0.002;
     surpHole.material = mouthInteriorMat;
@@ -489,7 +498,7 @@ export class BavaCharacter {
     this.mouthFocused.parent = this.headPivot;
     this.mouthFocused.position = new Vector3(0, 0.074, -0.138);
     const focLine = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthFocLine',
         {
           path: [
@@ -512,7 +521,7 @@ export class BavaCharacter {
     this.mouthRelieved.parent = this.headPivot;
     this.mouthRelieved.position = new Vector3(0, 0.074, -0.138);
     const relLine = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthRelLine',
         {
           path: [
@@ -536,7 +545,7 @@ export class BavaCharacter {
     this.mouthCelebratory.parent = this.headPivot;
     this.mouthCelebratory.position = new Vector3(0, 0.074, -0.138);
     const celTop = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthCelTop',
         {
           path: [
@@ -554,7 +563,7 @@ export class BavaCharacter {
     celTop.material = lipMat;
     celTop.parent = this.mouthCelebratory;
     const celBot = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthCelBot',
         {
           path: [
@@ -572,7 +581,7 @@ export class BavaCharacter {
     celBot.material = lipMat;
     celBot.parent = this.mouthCelebratory;
     const celTeeth = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthCelTeeth',
         {
           path: [
@@ -595,7 +604,7 @@ export class BavaCharacter {
     this.mouthEmbarrassed.parent = this.headPivot;
     this.mouthEmbarrassed.position = new Vector3(0, 0.071, -0.138);
     const embLine = this.track(
-      MeshBuilder.CreateTube(
+      CreateTube(
         'mouthEmbLine',
         {
           path: [
@@ -748,7 +757,7 @@ export class BavaCharacter {
       hand.material = skinMat;
 
       const thumb = this.track(
-        MeshBuilder.CreateCapsule(`bavaThumb_${side}`, { height: 0.055, radius: 0.013, tessellation: 8 }, scene)
+        CreateCapsule(`bavaThumb_${side}`, { height: 0.055, radius: 0.013, tessellation: 8 }, scene)
       );
       thumb.parent = pivot;
       thumb.position = new Vector3(side * 0.068, -0.415, -0.04);
@@ -757,7 +766,7 @@ export class BavaCharacter {
 
       if (side === -1) {
         const strap = this.track(
-          MeshBuilder.CreateTorus('bavaWatchStrap', { diameter: 0.082, thickness: 0.014, tessellation: 14 }, scene)
+          CreateTorus('bavaWatchStrap', { diameter: 0.082, thickness: 0.014, tessellation: 14 }, scene)
         );
         strap.parent = pivot;
         strap.position = new Vector3(side * 0.088, -0.375, -0.012);
@@ -765,7 +774,7 @@ export class BavaCharacter {
         strap.material = watchStrapMat;
 
         const dial = this.track(
-          MeshBuilder.CreateCylinder('bavaWatchDial', { height: 0.016, diameter: 0.055, tessellation: 14 }, scene)
+          CreateCylinder('bavaWatchDial', { height: 0.016, diameter: 0.055, tessellation: 14 }, scene)
         );
         dial.parent = pivot;
         dial.position = new Vector3(side * 0.116, -0.375, -0.032);
@@ -816,7 +825,7 @@ export class BavaCharacter {
       pant.material = jeansMat;
 
       const cuff = this.track(
-        MeshBuilder.CreateTorus(`bavaCuff_${side}`, { diameter: 0.13, thickness: 0.018, tessellation: 14 }, scene)
+        CreateTorus(`bavaCuff_${side}`, { diameter: 0.13, thickness: 0.018, tessellation: 14 }, scene)
       );
       cuff.parent = pivot;
       cuff.position = new Vector3(0, -0.405, 0);
@@ -859,7 +868,7 @@ export class BavaCharacter {
       shoeSole.material = sneakerSoleMat;
 
       const accent = this.track(
-        MeshBuilder.CreateCapsule(`bavaShoeAccent_${side}`, { height: 0.08, radius: 0.025, tessellation: 8 }, scene)
+        CreateCapsule(`bavaShoeAccent_${side}`, { height: 0.08, radius: 0.025, tessellation: 8 }, scene)
       );
       accent.parent = pivot;
       accent.position = new Vector3(0, -0.44, -0.055);
